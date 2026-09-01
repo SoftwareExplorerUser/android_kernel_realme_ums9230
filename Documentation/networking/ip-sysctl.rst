@@ -2089,10 +2089,7 @@ accept_ra_min_lft - INTEGER
 	RA sections with a lifetime less than this value shall be
 	ignored. Zero lifetimes stay unaffected.
 
-	Possible values: 0-65535
-
 	Default: 0
-
 
 accept_ra_pinfo - BOOLEAN
 	Learn Prefix Information in Router Advertisement.

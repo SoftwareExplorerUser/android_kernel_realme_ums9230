@@ -12,6 +12,11 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/thermal.h>
+#include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/gpio.h>
+#include <linux/gpio/consumer.h>
+#include <linux/of_gpio.h>
 
 struct gadc_thermal_info {
 	struct device *dev;
@@ -19,7 +24,14 @@ struct gadc_thermal_info {
 	struct iio_channel *channel;
 	s32 *lookup_table;
 	int nlookup_table;
+	u32 mix_channel_flag;//Zhaofei.liu add for NTC mix-gpios  2025/12/25
+	int mix_gpio;//Zhaofei.liu add for NTC mix-gpios  2025/12/25
 };
+
+//Zhaofei.liu add for NTC mix-gpios begin 2025/12/25
+static DEFINE_MUTEX(thermal_mix_lock);
+//int mix_gpio;
+//Zhaofei.liu add for NTC mix-gpios end 2025/12/25
 
 static int gadc_thermal_adc_to_temp(struct gadc_thermal_info *gti, int val)
 {
@@ -57,14 +69,43 @@ static int gadc_thermal_get_temp(void *data, int *temp)
 	struct gadc_thermal_info *gti = data;
 	int val;
 	int ret;
+	int mixio;
+	//Zhaofei.liu add for NTC mix-gpios begin 2025/12/25
+	if(gti->mix_channel_flag){
+		mutex_lock(&thermal_mix_lock);
+		//pr_err("xiangyun gadc_thermal_get_temp: mutex_lock gti->mix_channel_flag: %u,gti->mix_gpio:%d\n",gti->mix_channel_flag,gti->mix_gpio);
 
+		if(gti->mix_channel_flag == 2){
+			gpio_direction_output(gti->mix_gpio, 1);
+			msleep(1);
+			mixio = gpio_get_value(gti->mix_gpio);
+			//pr_err("xiangyun pa mixio: %d\n",mixio);
+		}
+	}
+	//Zhaofei.liu add for NTC mix-gpios end 2025/12/25
 	ret = iio_read_channel_processed(gti->channel, &val);
 	if (ret < 0) {
 		dev_err(gti->dev, "IIO channel read failed %d\n", ret);
+		//Zhaofei.liu add for NTC mix-gpios begin 2025/12/25
+		if(gti->mix_channel_flag){
+			mutex_unlock(&thermal_mix_lock);
+		}
+		//Zhaofei.liu add for NTC mix-gpios end 2025/12/25
 		return ret;
 	}
 	*temp = gadc_thermal_adc_to_temp(gti, val);
-
+	//Zhaofei.liu add for NTC mix-gpios begin 2025/12/25
+	if(gti->mix_channel_flag){
+		if(gti->mix_channel_flag == 2){
+			gpio_direction_output(gti->mix_gpio, 0);
+			msleep(1);
+			mixio = gpio_get_value(gti->mix_gpio);
+			//pr_err("xiangyun pa mixio2: %d\n",mixio);
+		}
+		mutex_unlock(&thermal_mix_lock);
+		//pr_err("xiangyun gadc_thermal_get_temp: mutex_unlock gti->mix_channel_flag: %u,gti->mix_gpio:%d\n",gti->mix_channel_flag,gti->mix_gpio);
+	}
+	//Zhaofei.liu add for NTC mix-gpios end 2025/12/25
 	return 0;
 }
 
@@ -117,7 +158,9 @@ static int gadc_thermal_read_linear_lookup_table(struct device *dev,
 static int gadc_thermal_probe(struct platform_device *pdev)
 {
 	struct gadc_thermal_info *gti;
+	struct device_node *np = pdev->dev.of_node;//Zhaofei.liu add for NTC mix-gpios 2025/12/25
 	int ret;
+	u32 mix; //Zhaofei.liu add for NTC mix-gpios 2025/12/25
 
 	if (!pdev->dev.of_node) {
 		dev_err(&pdev->dev, "Only DT based supported\n");
@@ -139,7 +182,35 @@ static int gadc_thermal_probe(struct platform_device *pdev)
 	ret = gadc_thermal_read_linear_lookup_table(&pdev->dev, gti);
 	if (ret < 0)
 		return ret;
+	//Zhaofei.liu add for NTC mix-gpios begin 2025/12/25
+	ret = of_property_read_u32(np, "io-channel-mix", &mix);
+	dev_err(&pdev->dev, "xiangyun get io channel mix ret: %d\n", ret);
+	if (ret < 0) {
+		gti->mix_channel_flag = 0;
+		dev_err(&pdev->dev, "xiangyun get io channel mix flag: %u\n", gti->mix_channel_flag);
+	}
+	else{
+		gti->mix_channel_flag = mix;
+		dev_err(&pdev->dev, "xiangyun get io channel mix flag: %u\n", gti->mix_channel_flag);
 
+		gti->mix_gpio = of_get_named_gpio(np, "mix-gpios", 0);
+		//mix_gpio = of_get_named_gpio(np, "mix-gpios", 0);
+
+		/* request mix gpio */
+		if (gpio_is_valid(gti->mix_gpio)) {
+			ret = gpio_request(gti->mix_gpio, "mix_gpio");
+			dev_err(&pdev->dev, "xiangyun mix_gpio: %d\n", gti->mix_gpio);
+			if (ret) {
+			    pr_err("xiangyun mix gpio %d fail!!!", gti->mix_gpio);
+			}
+
+			ret = gpio_direction_output(gti->mix_gpio, 0);
+			if (ret) {
+			    pr_err("xiangyun mix_gpio:%d set fail!!!", gti->mix_gpio);
+			}
+		}
+	}
+	//Zhaofei.liu add for NTC mix-gpios end 2025/12/25
 	gti->dev = &pdev->dev;
 	platform_set_drvdata(pdev, gti);
 

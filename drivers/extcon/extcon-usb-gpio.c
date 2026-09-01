@@ -74,14 +74,16 @@ static void usb_extcon_detect_cable(struct work_struct *work)
 	/* at first we clean states which are no longer active */
 	if (id)
 		extcon_set_state_sync(info->edev, EXTCON_USB_HOST, false);
-	if (!vbus)
+	if (!vbus) {
 		extcon_set_state_sync(info->edev, EXTCON_USB, false);
+        }
 
 	if (!id) {
 		extcon_set_state_sync(info->edev, EXTCON_USB_HOST, true);
 	} else {
-		if (vbus)
-			extcon_set_state_sync(info->edev, EXTCON_USB, true);
+		if (vbus) {
+                  	extcon_set_state_sync(info->edev, EXTCON_USB, true);
+                }
 	}
 }
 

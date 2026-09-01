@@ -105,6 +105,9 @@
 #ifdef CONFIG_LOCKUP_DETECTOR
 #include <linux/nmi.h>
 #endif
+#ifdef CONFIG_SPRD_CMA_DEBUG
+#include <linux/cma.h>
+#endif
 
 #if defined(CONFIG_SYSCTL)
 
@@ -178,6 +181,7 @@ static const int max_extfrag_threshold = 1000;
 #endif
 
 #endif /* CONFIG_SYSCTL */
+extern int extra_free_kbytes;
 
 #if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_SYSCTL)
 static int bpf_stats_handler(struct ctl_table *table, int write,
@@ -2508,6 +2512,7 @@ static struct ctl_table kern_table[] = {
 		.proc_handler	= proc_dointvec,
 	},
 #endif
+
 #ifdef CONFIG_RT_MUTEXES
 	{
 		.procname	= "max_lock_depth",
@@ -2783,6 +2788,28 @@ static struct ctl_table vm_table[] = {
 		.extra1		= SYSCTL_ZERO,
 		.extra2		= SYSCTL_TWO_HUNDRED,
 	},
+#ifdef CONFIG_DIRECT_SWAPPINESS
+	{
+		.procname       = "direct_swappiness",
+		.data           = &direct_vm_swappiness,
+		.maxlen         = sizeof(direct_vm_swappiness),
+		.mode           = 0644,
+		.proc_handler   = proc_dointvec_minmax,
+		.extra1         = SYSCTL_ZERO,
+		.extra2         = SYSCTL_TWO_HUNDRED,
+	},
+#endif
+#ifdef CONFIG_SPRD_CMA_DEBUG
+	{
+		.procname	= "sprd_cma_debug",
+		.data		= &sysctl_sprd_cma_debug,
+		.maxlen		= sizeof(int),
+		.mode		= 0200, /* write-only */
+		.proc_handler	= sysctl_sprd_cma_debug_handler,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_TWO,
+	},
+#endif
 #ifdef CONFIG_NUMA
 	{
 		.procname	= "numa_stat",
@@ -2894,6 +2921,13 @@ static struct ctl_table vm_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
 		.extra1		= SYSCTL_ZERO,
+	},
+	{	.procname	= "extra_free_kbytes",
+		.data		= &extra_free_kbytes,
+		.maxlen         = sizeof(extra_free_kbytes),
+		.mode           = 0644,
+		.proc_handler   = min_free_kbytes_sysctl_handler,
+		.extra1		= SYSCTL_ZERO
 	},
 	{
 		.procname	= "watermark_scale_factor",
@@ -3115,6 +3149,17 @@ static struct ctl_table vm_table[] = {
 		.procname	= "unprivileged_userfaultfd",
 		.data		= &sysctl_unprivileged_userfaultfd,
 		.maxlen		= sizeof(sysctl_unprivileged_userfaultfd),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_ONE,
+	},
+#endif
+#ifdef CONFIG_WRITEBACK_SWAPCACHE
+	{
+		.procname	= "writeback_swapcache",
+		.data		= &writeback_swapcache,
+		.maxlen		= sizeof(writeback_swapcache),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec_minmax,
 		.extra1		= SYSCTL_ZERO,
