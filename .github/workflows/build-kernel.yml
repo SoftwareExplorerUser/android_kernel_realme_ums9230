@@ -1,0 +1,91 @@
+name: build-kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules_branch:
+        description: "modules 仓库分支"
+        required: true
+        default: "realme/ums9230_b_16.0"
+      disable_lto:
+        description: "关闭 LTO（2核 runner 建议开）"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout（你自己的 fork）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 清理磁盘
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo swapoff -a || true
+          df -h /
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev \
+            python3 rsync cpio kmod device-tree-compiler zip unzip
+
+      - name: 拉取 modules 仓库（放到 ../modules）
+        run: |
+          git clone --depth 1 -b "${{ github.event.inputs.modules_branch }}" \
+            https://github.com/realme-kernel-opensource/android_kernel_modules_and_devicetree_realme_ums9230.git \
+            ../modules
+          ls ../modules
+
+      - name: 下载 AOSP clang
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -L --retry 3 -o "$RUNNER_TEMP/clang.tgz" \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r450784d.tar.gz"
+          tar -xzf "$RUNNER_TEMP/clang.tgz" -C "$RUNNER_TEMP/clang"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: 合并配置
+        run: |
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          ./scripts/kconfig/merge_config.sh -m -r \
+            arch/arm64/configs/gki_defconfig \
+            arch/arm64/configs/sprd_gki_sharkl6.fragment
+          ./scripts/config --disable MODULE_SIG --disable MODULE_SIG_FORCE --disable MODULE_SIG_ALL
+          ./scripts/config --disable DEBUG_INFO --disable DEBUG_INFO_BTF
+          if [ "${{ github.event.inputs.disable_lto }}" = "true" ]; then
+            ./scripts/config --disable LTO_CLANG_THIN --disable LTO_CLANG --enable LTO_NONE
+          fi
+          make ARCH=arm64 LLVM=1 olddefconfig
+          grep -E "^CONFIG_(LOCALVERSION|MODULE_SIG|LTO|DEBUG_INFO_BTF)" .config || true
+
+      - name: 编译 Image + dtbs
+        run: |
+          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
+          make ARCH=arm64 LLVM=1 -j"$(nproc)" Image dtbs DTC_FLAGS=-@ 2>&1 | tee build.log
+
+      - name: 打包
+        if: success()
+        run: |
+          mkdir -p out
+          cp arch/arm64/boot/Image out/
+          cp arch/arm64/boot/dts/sprd/ums9230-base.dtb out/ 2>/dev/null || true
+          cp arch/arm64/boot/dts/sprd/ums9230-1h10-overlay.dtbo out/ 2>/dev/null || true
+          cp .config out/config.txt
+          cat include/config/kernel.release > out/kernel.release 2>/dev/null || true
+          (cd out && zip -r ../kernel-artifacts.zip .)
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ums9230-kernel-${{ github.sha }}
+          path: |
+            kernel-artifacts.zip
+            build.log
+          retention-days: 15
