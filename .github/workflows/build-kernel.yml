@@ -14,7 +14,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # 固定 22.04：26.04 源里没有 clang-14
+    runs-on: ubuntu-22.04
     timeout-minutes: 355
     steps:
       - name: Checkout（你自己的 fork）
@@ -29,17 +30,14 @@ jobs:
           sudo swapoff -a || true
           df -h /
 
-      - name: 安装依赖 + clang-14 工具链
+      - name: 安装依赖 + clang-14
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
             python3 rsync cpio kmod device-tree-compiler zip unzip \
             clang-14 lld-14 llvm-14
-          # 统一成 clang/lld 命令名
-          sudo ln -sf /usr/bin/clang-14 /usr/local/bin/clang
-          sudo ln -sf /usr/bin/ld.lld-14 /usr/local/bin/ld.lld
-          clang --version
-          ld.lld --version
+          ls /usr/lib/llvm-14/bin/ | head
+          /usr/lib/llvm-14/bin/clang --version
 
       - name: 拉取 modules 仓库（放到 ../modules）
         run: |
@@ -49,13 +47,13 @@ jobs:
           ls ../modules
 
       - name: 合并配置
+        env:
+          PATH: /usr/lib/llvm-14/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         run: |
           ./scripts/kconfig/merge_config.sh -m -r \
             arch/arm64/configs/gki_defconfig \
             arch/arm64/configs/sprd_gki_sharkl6.fragment
-          # bring-up 必需：关模块签名，否则 5.4 的 ko 一个都加载不了
           ./scripts/config --disable MODULE_SIG --disable MODULE_SIG_FORCE --disable MODULE_SIG_ALL
-          # 省时间/磁盘/避免工具链不匹配
           ./scripts/config --disable DEBUG_INFO --disable DEBUG_INFO_BTF
           ./scripts/config --disable CFI_CLANG
           if [ "${{ github.event.inputs.disable_lto }}" = "true" ]; then
@@ -66,6 +64,8 @@ jobs:
           grep -E "^CONFIG_(MODULE_SIG|LTO|LTO_NONE|CFI_CLANG|DEBUG_INFO_BTF)" .config || true
 
       - name: 编译 Image + dtbs
+        env:
+          PATH: /usr/lib/llvm-14/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         run: |
           make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image dtbs DTC_FLAGS=-@ 2>&1 | tee build.log
 
