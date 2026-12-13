@@ -14,7 +14,6 @@ on:
 
 jobs:
   build:
-    # 固定 22.04：26.04 源里没有 clang-14
     runs-on: ubuntu-22.04
     timeout-minutes: 355
     steps:
@@ -36,8 +35,35 @@ jobs:
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
             python3 rsync cpio kmod device-tree-compiler zip unzip \
             clang-14 lld-14 llvm-14
-          ls /usr/lib/llvm-14/bin/ | head
           /usr/lib/llvm-14/bin/clang --version
+
+      - name: 修复不完整源码（注释掉指向缺失路径的 Kconfig source）
+        run: |
+          set +e
+          files=$(grep -rl --include='Kconfig*' -E '^[[:space:]]*source[[:space:]]*"' . | grep -v '/\.git/')
+          echo "scan files: $(printf '%s\n' "$files" | wc -l)"
+          n=0
+          for f in $files; do
+            tmp="$f.tmpfix"
+            : > "$tmp"
+            while IFS= read -r line; do
+              p=$(printf '%s\n' "$line" | sed -n 's/^[[:space:]]*source[[:space:]]*"\([^"]*\)".*/\1/p')
+              if [ -n "$p" ] && [ ! -e "$p" ]; then
+                printf '# MISSING: %s\n' "$line" >> "$tmp"
+                n=$((n + 1))
+              else
+                printf '%s\n' "$line" >> "$tmp"
+              fi
+            done < "$f"
+            if cmp -s "$f" "$tmp"; then
+              rm -f "$tmp"
+            else
+              mv "$tmp" "$f"
+              echo "patched: $f"
+            fi
+          done
+          echo "total missing-source lines: $n"
+          true
 
       - name: 拉取 modules 仓库（放到 ../modules）
         run: |
