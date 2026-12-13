@@ -29,11 +29,17 @@ jobs:
           sudo swapoff -a || true
           df -h /
 
-      - name: 安装依赖
+      - name: 安装依赖 + clang-14 工具链
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            python3 rsync cpio kmod device-tree-compiler zip unzip
+            python3 rsync cpio kmod device-tree-compiler zip unzip \
+            clang-14 lld-14 llvm-14
+          # 统一成 clang/lld 命令名
+          sudo ln -sf /usr/bin/clang-14 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/ld.lld-14 /usr/local/bin/ld.lld
+          clang --version
+          ld.lld --version
 
       - name: 拉取 modules 仓库（放到 ../modules）
         run: |
@@ -42,32 +48,26 @@ jobs:
             ../modules
           ls ../modules
 
-      - name: 下载 AOSP clang
-        run: |
-          mkdir -p "$RUNNER_TEMP/clang"
-          curl -L --retry 3 -o "$RUNNER_TEMP/clang.tgz" \
-            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r450784d.tar.gz"
-          tar -xzf "$RUNNER_TEMP/clang.tgz" -C "$RUNNER_TEMP/clang"
-          "$RUNNER_TEMP/clang/bin/clang" --version
-
       - name: 合并配置
         run: |
-          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
           ./scripts/kconfig/merge_config.sh -m -r \
             arch/arm64/configs/gki_defconfig \
             arch/arm64/configs/sprd_gki_sharkl6.fragment
+          # bring-up 必需：关模块签名，否则 5.4 的 ko 一个都加载不了
           ./scripts/config --disable MODULE_SIG --disable MODULE_SIG_FORCE --disable MODULE_SIG_ALL
+          # 省时间/磁盘/避免工具链不匹配
           ./scripts/config --disable DEBUG_INFO --disable DEBUG_INFO_BTF
+          ./scripts/config --disable CFI_CLANG
           if [ "${{ github.event.inputs.disable_lto }}" = "true" ]; then
             ./scripts/config --disable LTO_CLANG_THIN --disable LTO_CLANG --enable LTO_NONE
           fi
           make ARCH=arm64 LLVM=1 olddefconfig
-          grep -E "^CONFIG_(LOCALVERSION|MODULE_SIG|LTO|DEBUG_INFO_BTF)" .config || true
+          echo "---- 关键配置 ----"
+          grep -E "^CONFIG_(MODULE_SIG|LTO|LTO_NONE|CFI_CLANG|DEBUG_INFO_BTF)" .config || true
 
       - name: 编译 Image + dtbs
         run: |
-          export PATH="$RUNNER_TEMP/clang/bin:$PATH"
-          make ARCH=arm64 LLVM=1 -j"$(nproc)" Image dtbs DTC_FLAGS=-@ 2>&1 | tee build.log
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image dtbs DTC_FLAGS=-@ 2>&1 | tee build.log
 
       - name: 打包
         if: success()
