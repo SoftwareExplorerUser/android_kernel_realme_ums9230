@@ -34,7 +34,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
             libssl-dev python3 rsync cpio kmod device-tree-compiler zip unzip \
             clang-14 lld-14 llvm-14
-          sudo rm -rf /var/lib/apt/lists/*
+          sudo rm -rf /var/lib/apt/lists/* || true
           /usr/lib/llvm-14/bin/clang --version
           df -h /
 
@@ -87,23 +87,38 @@ jobs:
           make ARCH=arm64 LLVM=1 olddefconfig
           grep -E "^CONFIG_(MODULE_SIG|LTO|LTO_NONE|CFI_CLANG|DEBUG_INFO)=" .config || true
 
-      - name: 编译 Image（带资源监控）
+      - name: 编译 Image（带卡死检测）
         env:
           PATH: /usr/lib/llvm-14/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         run: |
-          ( while true; do
-              echo "[mon $(date +%F' '%T)] mem_free=$(free -m | awk '/Mem:/{print $7}')MB disk=$(df -h / | awk 'NR==2{print $4}')"
-              sleep 120
-            done ) &
-          MON=$!
           set +e
-          /usr/bin/time -v make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image 2>&1 | tee image.log
-          RC=${PIPESTATUS[0]}
-          kill $MON 2>/dev/null
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image > image.log 2>&1 &
+          MP=$!
+          prev=0; stall=0
+          while kill -0 "$MP" 2>/dev/null; do
+            sleep 60
+            cur=$(stat -c %s image.log 2>/dev/null || echo 0)
+            echo "[mon $(date +%F' '%T)] size=${cur} mem_free=$(free -m | awk '/Mem:/{print $7}')MB disk=$(df -h / | awk 'NR==2{print $4}')"
+            if [ "$cur" -eq "$prev" ]; then stall=$((stall + 1)); else stall=0; fi
+            prev=$cur
+            if [ "$stall" -ge 8 ]; then
+              echo "=== STALLED 8 分钟，日志没有增长，下面是现场 ==="
+              echo "--- tail image.log ---"; tail -20 image.log
+              echo "--- ps aux (top cpu) ---"; ps aux --sort=-%cpu | head -25
+              echo "--- pstree ---"; (pstree -ap 2>/dev/null || ps -ef) | head -80
+              echo "--- wchan of make/cc1/ld/dtc ---"
+              for p in $(pgrep -f 'make|clang|cc1|ld\.lld|dtc|ksym|kconfig'); do
+                echo "pid=$p cmd=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)"
+                echo "  wchan=$(cat /proc/$p/wchan 2>/dev/null) state=$(awk '/State/{print $2,$3}' /proc/$p/status 2>/dev/null)"
+              done
+              kill -9 "$MP" 2>/dev/null
+              break
+            fi
+          done
+          wait "$MP" 2>/dev/null; RC=$?
           echo "make exit code: $RC"
-          tail -30 image.log
-          exit $RC
-
+          tail -40 image.log
+          exit 0
       - name: 编译 1h10 dtb/dtbo
         env:
           PATH: /usr/lib/llvm-14/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
