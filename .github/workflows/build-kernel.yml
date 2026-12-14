@@ -37,7 +37,7 @@ jobs:
           sudo rm -rf /var/lib/apt/lists/* || true
           /usr/lib/llvm-14/bin/clang --version
 
-      - name: 打 bc 补丁（绕开 timeconst.bc 死循环）
+      - name: 打 bc 补丁
         run: |
           sudo tee /usr/local/bin/timeconst-gen.pl >/dev/null <<'PL'
           my $hz = 0;
@@ -103,20 +103,17 @@ jobs:
           sudo tee /usr/local/bin/bc >/dev/null <<'SH'
           #!/bin/bash
           for a in "$@"; do
-            case "$a" in *timeconst.bc) exec perl /usr/local/bin/timeconst-gen.pl ;; esac
+            case "$a" in *timeconst.bc) exec perl /usr/local/bin/timeconst-gen.pl "$@" ;; esac
           done
           exec /usr/bin/bc "$@"
           SH
           sudo chmod +x /usr/local/bin/bc /usr/local/bin/timeconst-gen.pl
-          echo "--- wrapper 自测 ---"
-          echo 250 | perl /usr/local/bin/timeconst-gen.pl | head -8
-          echo "--- 确认 bc 被替换 ---"
-          which bc; bc --version | head -1 || true
+          echo "--- 自测 ---"
+          echo 100 | perl /usr/local/bin/timeconst-gen.pl | head -6
 
       - name: 删掉 .git
         run: |
-          du -sh .git || true
-          rm -rf .git
+          rm -rf .git || true
           df -h /
 
       - name: 修复不完整源码
@@ -134,7 +131,7 @@ jobs:
                 printf '%s\n' "$line" >> "$tmp"
               fi
             done < "$f"
-            if cmp -s "$f" "$tmp"; then rm -f "$tmp"; else mv "$tmp" "$f"; echo "patched: $f"; fi
+            if cmp -s "$f" "$tmp"; then rm -f "$tmp"; else mv "$tmp" "$f"; fi
           done
           echo "missing-source lines: $n"
           true
@@ -144,7 +141,6 @@ jobs:
           git clone --depth 1 -b "${{ github.event.inputs.modules_branch }}" \
             https://github.com/realme-kernel-opensource/android_kernel_modules_and_devicetree_realme_ums9230.git \
             ../modules
-          du -sh ../modules
 
       - name: 合并配置
         env:
@@ -160,48 +156,66 @@ jobs:
           ./scripts/config --disable KALLSYMS_ALL
           ./scripts/config --disable LTO_CLANG_THIN --disable LTO_CLANG --enable LTO_NONE
           make ARCH=arm64 LLVM=1 olddefconfig
-          grep -E "^CONFIG_(MODULE_SIG|LTO|LTO_NONE|CFI_CLANG|DEBUG_INFO|HZ)" .config || true
+          echo "--- HZ 相关 ---"
+          grep -E "HZ" .config | head -20
 
-      - name: 编译 Image（ps 快照 + 卡死检测）
+      - name: 诊断 timeconst / HZ 规则
+        run: |
+          exec > >(tee diag.log) 2>&1
+          set +e
+          echo "=== 谁在调 bc ==="
+          grep -rn "timeconst" --include='Makefile' --include='Kbuild' --include='*.mk' --include='*.sh' . 2>/dev/null | head -20
+          echo "=== HZ 定义 ==="
+          grep -rn "^HZ\|CONFIG_HZ" --include='Makefile' --include='Kbuild' arch/arm64 kernel scripts 2>/dev/null | head -20
+          echo "=== 生成文件位置 ==="
+          ls -l include/generated/ | head -20
+          true
+
+      - name: 编译 Image（console.log 全量留档）
         env:
           PATH: /usr/lib/llvm-14/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
         run: |
+          exec > >(tee console.log) 2>&1
           set +e
+          echo "== start $(date -u +%T)"; free -h; df -h /
           ( for i in $(seq 1 400); do
-              echo "=== $(date +%F' '%T) size=$(stat -c %s image.log 2>/dev/null || echo 0)"
-              ps -eo pid,ppid,stat,pcpu,pmem,wchan:24,cmd --sort=-pcpu | head -25
+              echo "=== $(date -u +%F' '%T) size=$(stat -c %s image.log 2>/dev/null || echo 0)"
+              ps -eo pid,ppid,stat,pcpu,pmem,wchan:24,cmd --sort=-pcpu | head -20
               sleep 60
             done ) > ps.log 2>&1 &
           PS=$!
-          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image > image.log 2>&1 &
+          timeout 12000 make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image > image.log 2>&1 &
           MP=$!
           prev=0; stall=0
           while kill -0 "$MP" 2>/dev/null; do
             sleep 60
             cur=$(stat -c %s image.log 2>/dev/null || echo 0)
-            echo "[mon $(date +%T)] size=$cur"
+            echo "[mon $(date -u +%T)] size=$cur"
             if [ "$cur" -eq "$prev" ]; then stall=$((stall + 1)); else stall=0; fi
             prev=$cur
-            if [ "$stall" -ge 10 ]; then echo "=== STALLED 10 分钟 ==="; break; fi
+            if [ "$stall" -ge 10 ]; then echo "=== STALLED 10m ==="; break; fi
           done
           if kill -0 "$MP" 2>/dev/null; then kill -9 "$MP" 2>/dev/null; fi
           wait "$MP" 2>/dev/null; RC=$?
           kill "$PS" 2>/dev/null
-          echo "make exit code: $RC"
-          tail -25 image.log
+          echo "== make exit code: $RC  end $(date -u +%T)"
+          echo "--- dmesg 尾部（看有没有 OOM kill）---"; dmesg 2>/dev/null | tail -20
+          echo "--- image.log 尾部 ---"; tail -30 image.log
+          free -h; df -h /
           exit 0
 
-      - name: 编译 dtb（展锐 overlay 模式）
+      - name: 编译 dtb（顶层 make + overlay 模式）
         env:
           PATH: /usr/lib/llvm-14/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+          BSP_BUILD_DT_OVERLAY: "y"
+          BSP_BUILD_ANDROID_OS: "y"
+          BSP_BUILD_FAMILY: "qogirl6"
         run: |
+          exec > >(tee -a console.log) 2>&1
           set +e
-          export BSP_BUILD_DT_OVERLAY=y BSP_BUILD_ANDROID_OS=y BSP_BUILD_FAMILY=qogirl6
-          make -C arch/arm64/boot/dts/sprd ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS=-@ \
-            ums9230-1h10-overlay.dtbo 2>&1 | tee dtb.log
-          echo "--- 尝试整体 dtbs（限定 sprd）---"
-          make ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS=-@ dtbs dtstree=arch/arm64/boot/dts/sprd 2>&1 | tail -20 | tee -a dtb.log
-          find arch/arm64/boot/dts/sprd -name 'ums9230*' | head -20
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS=-@ dtbs dtstree=arch/arm64/boot/dts/sprd 2>&1 | tee dtb.log | tail -15
+          echo "--- 产物 ---"
+          find arch/arm64/boot/dts/sprd -name 'ums9230*' 2>/dev/null | head -20
           exit 0
 
       - name: 打包
@@ -214,7 +228,7 @@ jobs:
           cp .config out/config.txt 2>/dev/null || true
           cat include/config/kernel.release > out/kernel.release 2>/dev/null || true
           (cd out && zip -r ../kernel-artifacts.zip .)
-          ls -lh out/ kernel-artifacts.zip || true
+          ls -lh out/ || true
 
       - name: 上传
         uses: actions/upload-artifact@v4
@@ -226,4 +240,6 @@ jobs:
             image.log
             dtb.log
             ps.log
+            console.log
+            diag.log
           retention-days: 15
