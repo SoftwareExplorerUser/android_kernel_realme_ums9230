@@ -142,6 +142,23 @@ jobs:
           echo "missing-source lines: $n"
           true
 
+      - name: 修复缺失的 Makefile 目录
+        run: |
+          set +e
+          find . \( -name Makefile -o -name Kbuild \) ! -path './.git/*' | while IFS= read -r f; do
+            d=$(dirname "$f")
+            tmp="$f.tmpfix"; : > "$tmp"
+            while IFS= read -r line; do
+              p=$(printf '%s\n' "$line" | sed -n 's/^[[:space:]]*obj-[^ ]*[[:space:]]*+=[[:space:]]*\([A-Za-z0-9_.\/-]*\/\)[[:space:]]*$/\1/p')
+              if [ -n "$p" ] && [ ! -e "$d/$p" ] && [ "${p#*\$(}" = "$p" ]; then
+                printf '# MISSING-DIR: %s\n' "$line" >> "$tmp"
+              else
+                printf '%s\n' "$line" >> "$tmp"
+              fi
+            done < "$f"
+            if cmp -s "$f" "$tmp"; then rm -f "$tmp"; else mv "$tmp" "$f"; echo "patched: $f"; fi
+          done
+          true
       - name: 拉取 modules 仓库
         run: |
           git clone --depth 1 -b "${{ github.event.inputs.modules_branch }}" \
