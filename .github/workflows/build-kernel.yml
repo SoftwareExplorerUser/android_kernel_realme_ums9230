@@ -118,6 +118,12 @@ jobs:
 
       - name: 修复不完整源码
         run: |
+          # ★ 关键：补回被删掉的 arch 入口
+          if ! grep -q "arch/\$(SRCARCH)/Kconfig" Kconfig; then
+            sed -i 's|^source "scripts/Kconfig.include"|source "scripts/Kconfig.include"\nsource "arch/$(SRCARCH)/Kconfig"|' Kconfig
+            echo "patched: root Kconfig 补回 arch source"
+          fi
+          grep -n "arch/" Kconfig | head -3
           set +e
           files=$(grep -rl --include='Kconfig*' -E '^[[:space:]]*source[[:space:]]*"' . | grep -v '/\.git/')
           n=0
@@ -125,7 +131,7 @@ jobs:
             tmp="$f.tmpfix"; : > "$tmp"
             while IFS= read -r line; do
               p=$(printf '%s\n' "$line" | sed -n 's/^[[:space:]]*source[[:space:]]*"\([^"]*\)".*/\1/p')
-              if [ -n "$p" ] && [ ! -e "$p" ]; then
+              if [ -n "$p" ] && [ ! -e "$p" ] && [ "${p#*\(}" = "$p" ]; then
                 printf '# MISSING: %s\n' "$line" >> "$tmp"; n=$((n+1))
               else
                 printf '%s\n' "$line" >> "$tmp"
