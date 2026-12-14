@@ -7,70 +7,69 @@ on:
         description: "modules 仓库分支"
         required: true
         default: "realme/ums9230_b_16.0"
-      disable_lto:
-        description: "关闭 LTO（2核 runner 建议开）"
-        type: boolean
-        default: true
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 355
+    timeout-minutes: 350
     steps:
-      - name: Checkout（你自己的 fork）
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: 清理磁盘
+      - name: 腾磁盘（14GB 限制是上次被杀的元凶）
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
-          sudo swapoff -a || true
-          df -h /
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup \
+            /usr/lib/jvm /usr/share/az_* /opt/az "$AGENT_TOOLSDIRECTORY" \
+            /usr/share/chronograf /usr/local/share/chromium 2>/dev/null || true
+          sudo rm -rf /opt/hostedtoolcache 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          echo "=== 清理后 ==="; df -h /
 
       - name: 安装依赖 + clang-14
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex libssl-dev \
-            python3 rsync cpio kmod device-tree-compiler zip unzip \
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
+            libssl-dev python3 rsync cpio kmod device-tree-compiler zip unzip \
             clang-14 lld-14 llvm-14
+          rm -rf /var/lib/apt/lists/*
           /usr/lib/llvm-14/bin/clang --version
+          df -h /
 
-      - name: 修复不完整源码（注释掉指向缺失路径的 Kconfig source）
+      - name: 删掉 .git 省 1-2GB
+        run: |
+          du -sh .git || true
+          rm -rf .git
+          df -h /
+
+      - name: 修复不完整源码
         run: |
           set +e
           files=$(grep -rl --include='Kconfig*' -E '^[[:space:]]*source[[:space:]]*"' . | grep -v '/\.git/')
-          echo "scan files: $(printf '%s\n' "$files" | wc -l)"
           n=0
           for f in $files; do
-            tmp="$f.tmpfix"
-            : > "$tmp"
+            tmp="$f.tmpfix"; : > "$tmp"
             while IFS= read -r line; do
               p=$(printf '%s\n' "$line" | sed -n 's/^[[:space:]]*source[[:space:]]*"\([^"]*\)".*/\1/p')
               if [ -n "$p" ] && [ ! -e "$p" ]; then
-                printf '# MISSING: %s\n' "$line" >> "$tmp"
-                n=$((n + 1))
+                printf '# MISSING: %s\n' "$line" >> "$tmp"; n=$((n+1))
               else
                 printf '%s\n' "$line" >> "$tmp"
               fi
             done < "$f"
-            if cmp -s "$f" "$tmp"; then
-              rm -f "$tmp"
-            else
-              mv "$tmp" "$f"
-              echo "patched: $f"
-            fi
+            if cmp -s "$f" "$tmp"; then rm -f "$tmp"; else mv "$tmp" "$f"; echo "patched: $f"; fi
           done
-          echo "total missing-source lines: $n"
+          echo "missing-source lines: $n"
           true
 
-      - name: 拉取 modules 仓库（放到 ../modules）
+      - name: 拉取 modules 仓库
         run: |
           git clone --depth 1 -b "${{ github.event.inputs.modules_branch }}" \
             https://github.com/realme-kernel-opensource/android_kernel_modules_and_devicetree_realme_ums9230.git \
             ../modules
-          ls ../modules
+          du -sh ../modules
 
       - name: 合并配置
         env:
@@ -82,18 +81,37 @@ jobs:
           ./scripts/config --disable MODULE_SIG --disable MODULE_SIG_FORCE --disable MODULE_SIG_ALL
           ./scripts/config --disable DEBUG_INFO --disable DEBUG_INFO_BTF
           ./scripts/config --disable CFI_CLANG
-          if [ "${{ github.event.inputs.disable_lto }}" = "true" ]; then
-            ./scripts/config --disable LTO_CLANG_THIN --disable LTO_CLANG --enable LTO_NONE
-          fi
+          ./scripts/config --disable GDB_SCRIPTS
+          ./scripts/config --disable KALLSYMS_ALL
+          ./scripts/config --disable LTO_CLANG_THIN --disable LTO_CLANG --enable LTO_NONE
           make ARCH=arm64 LLVM=1 olddefconfig
-          echo "---- 关键配置 ----"
-          grep -E "^CONFIG_(MODULE_SIG|LTO|LTO_NONE|CFI_CLANG|DEBUG_INFO_BTF)" .config || true
+          grep -E "^CONFIG_(MODULE_SIG|LTO|LTO_NONE|CFI_CLANG|DEBUG_INFO)=" .config || true
 
-      - name: 编译 Image + dtbs
+      - name: 编译 Image（带资源监控）
         env:
           PATH: /usr/lib/llvm-14/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
         run: |
-          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image dtbs DTC_FLAGS=-@ 2>&1 | tee build.log
+          ( while true; do
+              echo "[mon $(date +%F' '%T)] mem_free=$(free -m | awk '/Mem:/{print $7}')MB disk=$(df -h / | awk 'NR==2{print $4}')"
+              sleep 120
+            done ) &
+          MON=$!
+          set +e
+          /usr/bin/time -v make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image 2>&1 | tee image.log
+          RC=${PIPESTATUS[0]}
+          kill $MON 2>/dev/null
+          echo "make exit code: $RC"
+          tail -30 image.log
+          exit $RC
+
+      - name: 编译 1h10 dtb/dtbo
+        env:
+          PATH: /usr/lib/llvm-14/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        run: |
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 DTC_FLAGS=-@ \
+            arch/arm64/boot/dts/sprd/ums9230-base.dtb \
+            arch/arm64/boot/dts/sprd/ums9230-1h10-overlay.dtbo 2>&1 | tee dtb.log
+          ls -lh arch/arm64/boot/dts/sprd/ums9230-base.dtb arch/arm64/boot/dts/sprd/ums9230-1h10-overlay.dtbo
 
       - name: 打包
         if: success()
@@ -105,13 +123,15 @@ jobs:
           cp .config out/config.txt
           cat include/config/kernel.release > out/kernel.release 2>/dev/null || true
           (cd out && zip -r ../kernel-artifacts.zip .)
+          ls -lh kernel-artifacts.zip
 
-      - name: 上传产物
+      - name: 上传
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ums9230-kernel-${{ github.sha }}
+          name: ums9230-${{ github.sha }}
           path: |
             kernel-artifacts.zip
-            build.log
+            image.log
+            dtb.log
           retention-days: 15
