@@ -118,6 +118,7 @@ jobs:
 
       - name: 修复不完整源码
         run: |
+          exec > >(tee -a patch.log) 2>&1
           # ★ 关键：补回被删掉的 arch 入口
           if ! grep -q "arch/\$(SRCARCH)/Kconfig" Kconfig; then
             sed -i 's|^source "scripts/Kconfig.include"|source "scripts/Kconfig.include"\nsource "arch/$(SRCARCH)/Kconfig"|' Kconfig
@@ -144,6 +145,7 @@ jobs:
 
       - name: 修复缺失的 Makefile 目录
         run: |
+          exec > >(tee -a patch.log) 2>&1
           set +e
           find . \( -name Makefile -o -name Kbuild \) ! -path './.git/*' | while IFS= read -r f; do
             d=$(dirname "$f")
@@ -177,6 +179,8 @@ jobs:
           ./scripts/config --disable CFI_CLANG
           ./scripts/config --disable GDB_SCRIPTS
           ./scripts/config --disable KALLSYMS_ALL
+          ./scripts/config --disable NTFS3_FS || true
+          ./scripts/config --disable NTFS3_LZX_XPRESS || true
           ./scripts/config --disable LTO_CLANG_THIN --disable LTO_CLANG --enable LTO_NONE
           make ARCH=arm64 LLVM=1 olddefconfig
           echo "--- HZ 相关 ---"
@@ -265,4 +269,5 @@ jobs:
             ps.log
             console.log
             diag.log
+            patch.log
           retention-days: 15
